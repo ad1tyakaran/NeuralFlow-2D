@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>AI Aerodynamics Lab</title>
+    <style>
+        body { font-family: sans-serif; background: #222; color: white; text-align: center; }
+        canvas { background: white; border-radius: 10px; cursor: crosshair; }
+        .controls { margin: 20px; }
+        .result-box { display: inline-block; background: #333; padding: 20px; border-radius: 8px; margin: 10px; width: 150px; }
+        h1 { color: #4CAF50; }
+    </style>
+</head>
+<body>
+
+    <h1>AI Aerodynamics Designer</h1>
+    <p>Draw the <b>top curve</b> of a wing or car below (Left to Right)</p>
+
+    <canvas id="drawCanvas" width="600" height="300"></canvas>
+
+    <div class="controls">
+        <label>Angle of Attack: <span id="angleVal">0</span>°</label>
+        <input type="range" id="angle" min="-10" max="10" value="0" step="0.5" oninput="document.getElementById('angleVal').innerText = this.value">
+        
+        <br><br>
+        
+        <label>Speed (Reynolds): <span id="speedVal">200000</span></label>
+        <input type="range" id="reynolds" min="100000" max="500000" value="200000" step="10000" oninput="document.getElementById('speedVal').innerText = this.value">
+    </div>
+
+    <div>
+        <button onclick="clearCanvas()" style="padding:10px; background:#ff4444; color:white; border:none; cursor:pointer;">Clear</button>
+        <button onclick="predict()" style="padding:10px 20px; background:#4CAF50; color:white; border:none; font-weight:bold; cursor:pointer;">RUN SIMULATION</button>
+    </div>
+
+    <div id="results" style="margin-top: 30px; opacity: 0.5;">
+        <div class="result-box">
+            <h3>DRAG (Cd)</h3>
+            <h2 id="dragScore">---</h2>
+        </div>
+        <div class="result-box">
+            <h3>LIFT (Cl)</h3>
+            <h2 id="liftScore">---</h2>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('drawCanvas');
+        const ctx = canvas.getContext('2d');
+        let drawing = false;
+        
+        // Draw Reference Line (The Chord)
+        function drawGrid() {
+            ctx.fillStyle = "white";
+            ctx.fillRect(0,0,600,300);
+            ctx.strokeStyle = "#ddd";
+            ctx.beginPath();
+            ctx.moveTo(0, 150); ctx.lineTo(600, 150); // Center line
+            ctx.stroke();
+        }
+        drawGrid();
+
+        // --- DRAWING LOGIC ---
+        let points = [];
+        
+        canvas.addEventListener('mousedown', () => { drawing = true; points = []; ctx.beginPath(); });
+        canvas.addEventListener('mouseup', () => { drawing = false; });
+        canvas.addEventListener('mousemove', (e) => {
+            if (!drawing) return;
+            const rect = canvas.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            const y = e.clientY - rect.top;
+            
+            points.push({x, y});
+            
+            ctx.lineWidth = 3;
+            ctx.lineCap = 'round';
+            ctx.strokeStyle = 'black';
+            ctx.lineTo(x, y);
+            ctx.stroke();
+        });
+
+        function clearCanvas() {
+            ctx.clearRect(0,0, canvas.width, canvas.height);
+            drawGrid();
+            points = [];
+            document.getElementById('results').style.opacity = "0.5";
+        }
+
+        // --- THE MATH MAGIC (Resampling) ---
+        function getProcessedPoints() {
+            // We need exactly 33 points distributed evenly from X=0 to X=Width
+            const targetCount = 33;
+            const width = canvas.width;
+            let resultY = [];
+
+            // Sort points user drew by X coordinate
+            points.sort((a, b) => a.x - b.x);
+
+            // Interpolate Y values at 33 even steps
+            for (let i = 0; i < targetCount; i++) {
+                let targetX = (i / (targetCount - 1)) * width;
+                
+                // Find the two points surrounding this X
+                let left = points.find(p => p.x >= targetX) || points[points.length-1];
+                let right = points.find(p => p.x > targetX) || left;
+                
+                // Normalize Y: Center is 0. Up is positive. Scale to approx -0.5 to 0.5
+                // Canvas Y=150 is 0. Y=0 is 0.5. Y=300 is -0.5
+                let normalizedY = (150 - left.y) / 300; 
+                resultY.push(normalizedY);
+            }
+            return resultY;
+        }
+
+        // --- SEND TO PYTHON ---
+        async function predict() {
+            if (points.length < 10) { alert("Please draw a shape first!"); return; }
+
+            const y_values = getProcessedPoints();
+            const angle = parseFloat(document.getElementById('angle').value);
+            const reynolds = parseFloat(document.getElementById('reynolds').value);
+
+            // Visual Loading
+            document.getElementById('results').style.opacity = "1";
+            document.getElementById('dragScore').innerText = "...";
+
+            try {
+                const response = await fetch('http://127.0.0.1:8000/predict', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ 
+                        y_points: y_values, 
+                        angle: angle, 
+                        reynolds: reynolds 
+                    })
+                });
+
+                const data = await response.json();
+                
+                // Update UI
+                document.getElementById('dragScore').innerText = data.drag.toFixed(4);
+                document.getElementById('liftScore').innerText = data.lift.toFixed(4);
+                
+                // Color Code (Red = High Drag, Green = Low Drag)
+                document.getElementById('dragScore').style.color = data.drag > 0.1 ? "#ff4444" : "#4CAF50";
+
+            } catch (error) {
+                console.error(error);
+                alert("Error connecting to Python backend. Is uvicorn running?");
+            }
+        }
+    </script>
+</body>
+</html>
